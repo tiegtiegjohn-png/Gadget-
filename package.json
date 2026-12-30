@@ -5,6 +5,8 @@
   "scripts": {
     "preinstall": "sh -c 'rm -f package-lock.json yarn.lock; case \"$npm_config_user_agent\" in pnpm/*) ;; *) echo \"Use pnpm instead\" >&2; exit 1 ;; esac'",
     "build:cloudflare": "pnpm --filter @workspace/gadget-store build",
+    "build:railway": "pnpm run typecheck && pnpm --filter @workspace/gadget-store build && pnpm --filter @workspace/api-server build",
+    "start:railway": "pnpm --filter @workspace/api-server start",
     "build": "pnpm run typecheck && pnpm -r --if-present run build",
     "typecheck:cloudflare": "tsc --noEmit --target ES2022 --module ESNext --moduleResolution bundler --lib ES2022,DOM,DOM.Iterable --skipLibCheck cloudflare/worker.ts",
     "typecheck:libs": "tsc --build",

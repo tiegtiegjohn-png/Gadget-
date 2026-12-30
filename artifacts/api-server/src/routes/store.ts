@@ -456,7 +456,8 @@ function adminSettingsResponse(store: Store) {
     supportEmail: store.supportEmail,
     emailFromName: store.emailFromName,
     emailFromEmail: store.emailFromEmail,
-    emailConfigured: isSendLibertyConfigured() && isRealEmail(store.emailFromEmail),
+    emailConfigured: isSendLibertyConfigured()
+      && isRealEmail(store.emailFromEmail || store.ownerEmail),
   });
 }
 
@@ -1584,7 +1585,7 @@ router.post("/admin/settings/email/test", async (req, res): Promise<void> => {
   }
   const status = await sendLibertyEmail({
     fromName: store.emailFromName,
-    fromEmail: store.emailFromEmail,
+    fromEmail: store.emailFromEmail || store.ownerEmail,
     to: recipient,
     replyTo: safeReplyTo(store.supportEmail),
     subject: `${store.name} email delivery test`,
@@ -1596,7 +1597,7 @@ router.post("/admin/settings/email/test", async (req, res): Promise<void> => {
     message: status === "sent"
       ? "Test email accepted by Send Liberty."
       : status === "not_configured"
-        ? "Set the Send Liberty API key in Replit Secrets and save a verified sender address first."
+        ? "Set SENDLIBERTY_API_KEY in the Railway service variables and save a verified sender address first."
         : "Send Liberty did not accept the test email. Check the provider account and sender address.",
   });
   if (status !== "sent") {
