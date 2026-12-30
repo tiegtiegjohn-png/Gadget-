@@ -5,6 +5,80 @@
  * Storefront and administration API
  * OpenAPI spec version: 0.1.0
  */
+export type AuthUserRole = typeof AuthUserRole[keyof typeof AuthUserRole];
+
+
+export const AuthUserRole = {
+  customer: 'customer',
+  admin: 'admin',
+} as const;
+
+export interface AuthUser {
+  id: number;
+  name: string;
+  email: string;
+  role: AuthUserRole;
+}
+
+export interface AuthSession {
+  user: AuthUser | null;
+}
+
+export interface AuthMessage {
+  message: string;
+}
+
+export interface SignUpInput {
+  /**
+     * @minLength 1
+     * @maxLength 100
+     */
+  name: string;
+  /** @maxLength 254 */
+  email: string;
+  /**
+     * @minLength 8
+     * @maxLength 128
+     */
+  password: string;
+}
+
+export interface LogInInput {
+  /** @maxLength 254 */
+  email: string;
+  /**
+     * @minLength 1
+     * @maxLength 128
+     */
+  password: string;
+}
+
+export interface AuthEmailInput {
+  /** @maxLength 254 */
+  email: string;
+}
+
+export interface AuthTokenInput {
+  /**
+     * @minLength 64
+     * @maxLength 64
+     */
+  token: string;
+}
+
+export interface ResetPasswordInput {
+  /**
+     * @minLength 64
+     * @maxLength 64
+     */
+  token: string;
+  /**
+     * @minLength 8
+     * @maxLength 128
+     */
+  password: string;
+}
+
 export interface HealthStatus {
   status: string;
 }
@@ -824,3 +898,4 @@ export type ListAdminCustomersParams = {
  */
 q?: string;
 };
+
