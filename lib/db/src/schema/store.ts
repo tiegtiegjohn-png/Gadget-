@@ -36,15 +36,15 @@ export const storeMembersTable = pgTable(
   {
     id: serial("id").primaryKey(),
     storeId: integer("store_id").notNull().references(() => storesTable.id, { onDelete: "cascade" }),
-    clerkUserId: text("clerk_user_id").notNull(),
+    userId: text("user_id").notNull(),
     email: text("email").notNull(),
     role: text("role").notNull().default("support"),
     active: boolean("active").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    unique("store_members_store_user_unique").on(table.storeId, table.clerkUserId),
-    index("store_members_user_idx").on(table.clerkUserId),
+    unique("store_members_store_user_unique").on(table.storeId, table.userId),
+    index("store_members_user_idx").on(table.userId),
   ],
 );
 
@@ -254,15 +254,15 @@ export const adminVerificationChallengesTable = pgTable(
   {
     id: serial("id").primaryKey(),
     storeId: integer("store_id").notNull().references(() => storesTable.id, { onDelete: "cascade" }),
-    clerkUserId: text("clerk_user_id").notNull(),
+    userId: text("user_id").notNull(),
     codeHash: text("code_hash").notNull(),
     attempts: integer("attempts").notNull().default(0),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    unique("store_admin_challenges_store_user_unique").on(table.storeId, table.clerkUserId),
-    index("store_admin_challenges_user_created_idx").on(table.storeId, table.clerkUserId, table.createdAt),
+    unique("store_admin_challenges_store_user_unique").on(table.storeId, table.userId),
+    index("store_admin_challenges_user_created_idx").on(table.storeId, table.userId, table.createdAt),
   ],
 );
 
@@ -271,13 +271,13 @@ export const adminVerificationSessionsTable = pgTable(
   {
     id: serial("id").primaryKey(),
     storeId: integer("store_id").notNull().references(() => storesTable.id, { onDelete: "cascade" }),
-    clerkUserId: text("clerk_user_id").notNull(),
+    userId: text("user_id").notNull(),
     tokenHash: text("token_hash").notNull().unique(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    index("store_admin_sessions_user_idx").on(table.storeId, table.clerkUserId),
+    index("store_admin_sessions_user_idx").on(table.storeId, table.userId),
   ],
 );
 
@@ -299,7 +299,7 @@ export const adminActivityTable = pgTable(
   {
     id: serial("id").primaryKey(),
     storeId: integer("store_id").notNull().references(() => storesTable.id, { onDelete: "cascade" }),
-    clerkUserId: text("clerk_user_id").notNull(),
+    userId: text("user_id").notNull(),
     action: text("action").notNull(),
     entityType: text("entity_type").notNull(),
     entityId: integer("entity_id"),

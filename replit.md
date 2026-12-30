@@ -9,7 +9,9 @@ A multi-tenant electronics storefront with a customer shopping flow and a protec
 - `pnpm run typecheck` — full typecheck across all packages
 - `pnpm run build` — typecheck + build all packages
 - `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec, then typecheck
+- `pnpm run db:generate` — create a migration after a schema change
 - `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
+- Hosting: Railway, see `RAILWAY_DEPLOYMENT.md`
 - Required env: `DATABASE_URL` — Postgres connection string
 
 ## Stack
@@ -20,7 +22,7 @@ A multi-tenant electronics storefront with a customer shopping flow and a protec
 - DB: PostgreSQL + Drizzle ORM
 - Validation: Zod (`zod/v4`), `drizzle-zod`
 - API codegen: Orval (from OpenAPI spec)
-- Authentication: Clerk for store administrators
+- Authentication: built in (email and password, sessions in PostgreSQL); see `artifacts/api-server/src/lib/auth.ts`
 - Build: esbuild (CJS bundle)
 
 ## Where things live
@@ -36,14 +38,14 @@ A multi-tenant electronics storefront with a customer shopping flow and a protec
 - Store requests are scoped by `x-store-slug`; the database supports multiple stores, with `gadget-store` as the current default.
 - Prices and delivery fees are stored as minor currency units; the store owns its currency and flat delivery fee.
 - Customer orders are saved with server-calculated prices and sent to the store through WhatsApp; administrators confirm payment before fulfillment.
-- Customer support conversations use private access tokens; store admins reply through Clerk-protected routes.
-- Transactional email uses the Send Liberty REST API from the server; the API key belongs in Replit Secrets, while sender details are store settings.
+- Customer support conversations use private access tokens; store admins reply through administrator-only routes.
+- Transactional email uses the Send Liberty REST API from the server; the API key is the `SENDLIBERTY_API_KEY` environment variable on the API service, while sender details are store settings.
 
 ## Product
 
 - Customers can browse and search products, manage a guest cart, submit an order request, privately track orders, and contact support.
 - Store staff can review orders and support conversations, reply to customers, and create or edit products.
-- The admin dashboard is protected by Clerk and a store-owner/member authorization check.
+- The admin dashboard is protected by sign-in, a store-owner/member check and an emailed code.
 
 ## User preferences
 

@@ -1329,3 +1329,141 @@ export const DeleteAdminProductParams = zod.object({
 })
 
 export const DeleteAdminProductResponse = zod.void()
+
+
+/**
+ * @summary Current signed-in user
+ */
+export const GetAuthSessionResponse = zod.object({
+  "user": zod.union([zod.object({
+  "id": zod.number().int(),
+  "name": zod.string(),
+  "email": zod.string(),
+  "role": zod.enum(['customer', 'admin'])
+}),zod.null()])
+})
+
+
+/**
+ * @summary Create a customer account
+ */
+export const signUpBodyNameMax = 100;
+
+export const signUpBodyEmailMax = 254;
+
+export const signUpBodyPasswordMin = 8;
+export const signUpBodyPasswordMax = 128;
+
+
+
+export const SignUpBody = zod.object({
+  "name": zod.string().min(1).max(signUpBodyNameMax),
+  "email": zod.string().email().max(signUpBodyEmailMax),
+  "password": zod.string().min(signUpBodyPasswordMin).max(signUpBodyPasswordMax)
+})
+
+export const SignUpResponse = zod.object({
+  "message": zod.string()
+})
+
+
+/**
+ * @summary Verify an email address
+ */
+export const verifyEmailBodyTokenMin = 64;
+export const verifyEmailBodyTokenMax = 64;
+
+
+
+export const VerifyEmailBody = zod.object({
+  "token": zod.string().min(verifyEmailBodyTokenMin).max(verifyEmailBodyTokenMax)
+})
+
+export const VerifyEmailResponse = zod.object({
+  "message": zod.string()
+})
+
+
+/**
+ * @summary Send a new verification link
+ */
+export const resendVerificationBodyEmailMax = 254;
+
+
+
+export const ResendVerificationBody = zod.object({
+  "email": zod.string().email().max(resendVerificationBodyEmailMax)
+})
+
+export const ResendVerificationResponse = zod.object({
+  "message": zod.string()
+})
+
+
+/**
+ * @summary Log in with email and password
+ */
+export const logInBodyEmailMax = 254;
+
+export const logInBodyPasswordMax = 128;
+
+
+
+export const LogInBody = zod.object({
+  "email": zod.string().email().max(logInBodyEmailMax),
+  "password": zod.string().min(1).max(logInBodyPasswordMax)
+})
+
+export const LogInResponse = zod.object({
+  "user": zod.union([zod.object({
+  "id": zod.number().int(),
+  "name": zod.string(),
+  "email": zod.string(),
+  "role": zod.enum(['customer', 'admin'])
+}),zod.null()])
+})
+
+
+/**
+ * @summary End the current session
+ */
+export const LogOutResponse = zod.void()
+
+
+/**
+ * @summary Email a password reset link
+ */
+export const requestPasswordResetBodyEmailMax = 254;
+
+
+
+export const RequestPasswordResetBody = zod.object({
+  "email": zod.string().email().max(requestPasswordResetBodyEmailMax)
+})
+
+export const RequestPasswordResetResponse = zod.object({
+  "message": zod.string()
+})
+
+
+/**
+ * @summary Set a new password
+ */
+export const resetPasswordBodyTokenMin = 64;
+export const resetPasswordBodyTokenMax = 64;
+
+export const resetPasswordBodyPasswordMin = 8;
+export const resetPasswordBodyPasswordMax = 128;
+
+
+
+export const ResetPasswordBody = zod.object({
+  "token": zod.string().min(resetPasswordBodyTokenMin).max(resetPasswordBodyTokenMax),
+  "password": zod.string().min(resetPasswordBodyPasswordMin).max(resetPasswordBodyPasswordMax)
+})
+
+export const ResetPasswordResponse = zod.object({
+  "message": zod.string()
+})
+
+

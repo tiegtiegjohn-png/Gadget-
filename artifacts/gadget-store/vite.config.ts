@@ -58,6 +58,10 @@ export default defineConfig({
     fs: {
       strict: true,
     },
+    // Local development: forward API calls to the Express server.
+    proxy: {
+      '/api': process.env.API_ORIGIN || 'http://localhost:5000',
+    },
   },
   preview: {
     port,
