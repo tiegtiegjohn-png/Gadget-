@@ -1,6 +1,5 @@
-import { randomBytes, randomInt, createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { Readable } from "node:stream";
-import { Router, type IRouter, type Request, type Response } from "express";
+import { randomBytes, randomInt, randomUUID, createHash, createHmac, timingSafeEqual } from "node:crypto";
+import express, { Router, type IRouter, type Request, type Response } from "express";
 import { and, asc, count, desc, eq, gte, ilike, inArray, isNull, lt, max, or, sql, sum } from "drizzle-orm";
 import { clerkClient, getAuth } from "@clerk/express";
 import {
@@ -57,7 +56,6 @@ import {
   VerifyAdminAccessCodeResponse,
   RequestAdminAccessCodeResponse,
   RequestAdminUploadUrlBody,
-  RequestAdminUploadUrlResponse,
   AddWishlistItemBody,
   AddWishlistItemResponse,
   GetWishlistResponse,
@@ -94,8 +92,18 @@ import {
   wishlistItemsTable,
 } from "@workspace/db";
 import { db } from "@workspace/db";
-import { ObjectPermission } from "../lib/objectAcl.js";
-import { ObjectStorageService } from "../lib/objectStorage.js";
+import {
+  deleteImage,
+  getImageInfo,
+  IMAGE_TYPES,
+  ImageStorageNotConfiguredError,
+  isValidImage,
+  listImages,
+  MAX_IMAGE_BYTES,
+  openImage,
+  publishImage,
+  putImage,
+} from "../lib/imageStorage.js";
 
 const router: IRouter = Router();
 const ACCESS_TOKEN_BYTES = 32;
@@ -105,7 +113,6 @@ const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const ADMIN_CODE_TTL_MS = 10 * 60 * 1000;
 const ADMIN_CODE_RESEND_MS = 60 * 1000;
 const ADMIN_CODE_MAX_ATTEMPTS = 5;
-const objectStorage = new ObjectStorageService();
 
 type Store = typeof storesTable.$inferSelect;
 type Product = typeof productsTable.$inferSelect;
@@ -139,14 +146,16 @@ function roleCanAccessPath(role: string, path: string): boolean {
   if (path.startsWith("/admin/access")) return true;
   if (path === "/admin/overview") return true;
   if (role === "order_manager") return path.startsWith("/admin/orders") || path.startsWith("/admin/customers");
-  if (role === "product_manager") return ["/admin/products", "/admin/categories", "/admin/reviews", "/admin/uploads"].some((prefix) => path.startsWith(prefix));
+  if (role === "product_manager") return ["/admin/products", "/admin/categories", "/admin/reviews", "/admin/uploads", "/storage/objects"].some((prefix) => path.startsWith(prefix));
   if (role === "inventory_manager") return path.startsWith("/admin/products");
   if (role === "support") return path.startsWith("/admin/support");
   return false;
 }
 
 function getStoreSlug(req: Request): string {
-  const supplied = req.get("x-store-slug")?.trim().toLowerCase();
+  // Image PUT and <img> requests cannot send headers, so they use the query string.
+  const fromQuery = typeof req.query.storeSlug === "string" ? req.query.storeSlug : undefined;
+  const supplied = (req.get("x-store-slug") ?? fromQuery)?.trim().toLowerCase();
   const slug = supplied || process.env.DEFAULT_STORE_SLUG || "gadget-store";
   return /^[a-z0-9][a-z0-9-]{1,62}$/.test(slug) ? slug : "";
 }
@@ -170,6 +179,10 @@ async function requireStoreAdminIdentity(
   res: Response,
   store: Store,
 ): Promise<{ userId: string; email: string; role: string } | null> {
+  if (!process.env.CLERK_SECRET_KEY) {
+    res.status(503).json({ error: "Sign-in is not configured: CLERK_SECRET_KEY is missing" });
+    return null;
+  }
   const userId = getAuth(req).userId;
   if (!userId) {
     res.status(401).json({ error: "Sign in to continue" });
@@ -297,26 +310,13 @@ function safeReplyTo(value: string | null | undefined): string | undefined {
   return isRealEmail(value) ? value : undefined;
 }
 
-async function imageHasValidContent(path: string): Promise<boolean> {
-  const file = await objectStorage.getObjectEntityFile(path);
-  const [metadata] = await file.getMetadata();
-  const size = Number(metadata.size ?? 0);
-  const contentType = String(metadata.contentType ?? "").toLowerCase();
-  const allowedTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
-  if (size < 1 || size > 10 * 1024 * 1024 || !allowedTypes.has(contentType)) return false;
-  const chunks: Buffer[] = [];
-  for await (const chunk of file.createReadStream({ start: 0, end: 15 })) {
-    chunks.push(Buffer.from(chunk));
+function sendImageError(req: Request, res: Response, error: unknown, fallback: string): void {
+  req.log.error({ err: error }, fallback);
+  if (error instanceof ImageStorageNotConfiguredError) {
+    res.status(503).json({ error: error.message });
+    return;
   }
-  const bytes = Buffer.concat(chunks);
-  const isJpeg = bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-  const isPng = bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-  const isWebp = bytes.length >= 12 && bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP";
-  const isAvif = bytes.length >= 12 && bytes.toString("ascii", 4, 8) === "ftyp" && /^(avif|avis)$/.test(bytes.toString("ascii", 8, 12));
-  return (contentType === "image/jpeg" && isJpeg)
-    || (contentType === "image/png" && isPng)
-    || (contentType === "image/webp" && isWebp)
-    || (contentType === "image/avif" && isAvif);
+  res.status(502).json({ error: fallback });
 }
 
 async function findCart(storeId: number, token: string) {
@@ -1316,7 +1316,8 @@ router.post("/admin/access/verify-code", async (req, res): Promise<void> => {
     httpOnly: true,
     secure: isSecureRequest(req),
     sameSite: "lax",
-    path: "/api/admin",
+    // "/api", not "/api/admin": image upload and preview live under /api/storage.
+    path: "/api",
     expires: expiresAt,
   });
   await db.insert(adminActivityTable).values({
@@ -1353,7 +1354,8 @@ router.delete("/admin/access", async (req, res): Promise<void> => {
     httpOnly: true,
     secure: isSecureRequest(req),
     sameSite: "lax",
-    path: "/api/admin",
+    // "/api", not "/api/admin": image upload and preview live under /api/storage.
+    path: "/api",
   });
   await db.insert(adminActivityTable).values({
     storeId: store.id,
@@ -1374,19 +1376,50 @@ router.post("/admin/uploads/request-url", async (req, res): Promise<void> => {
   const adminId = await requireStoreAdmin(req, res, store);
   if (!adminId) return;
   const body = RequestAdminUploadUrlBody.safeParse(req.body);
-  if (!body.success) {
+  if (!body.success || body.data.size > MAX_IMAGE_BYTES || !IMAGE_TYPES.has(body.data.contentType)) {
     res.status(400).json({ error: "Choose an image under 10 MB in JPEG, PNG, WebP, or AVIF format" });
     return;
   }
-  try {
-    const uploadURL = await objectStorage.getObjectEntityUploadURL();
-    const objectPath = objectStorage.normalizeObjectEntityPath(uploadURL);
-    res.json(RequestAdminUploadUrlResponse.parse({ uploadURL, objectPath }));
-  } catch (error) {
-    req.log.error({ err: error }, "Could not create product image upload URL");
-    res.status(500).json({ error: "Image upload is unavailable right now" });
-  }
+  const key = `uploads/${randomUUID()}`;
+  // Not parsed with the generated schema: it demands an absolute URL, and a
+  // same-origin path keeps uploads working on any domain.
+  res.json({
+    uploadURL: `/api/storage/objects/${key}?storeSlug=${encodeURIComponent(store.slug)}`,
+    objectPath: `/objects/${key}`,
+  });
 });
+
+router.put(
+  "/storage/objects/uploads/:id",
+  async (req, res, next): Promise<void> => {
+    // Authorize before reading a body of up to 10 MB.
+    const store = await resolveStore(req, res);
+    if (!store) return;
+    if (!(await requireStoreAdmin(req, res, store))) return;
+    res.locals.storeSlug = store.slug;
+    next();
+  },
+  express.raw({ type: [...IMAGE_TYPES], limit: MAX_IMAGE_BYTES }),
+  async (req, res): Promise<void> => {
+    const id = String(req.params.id);
+    const contentType = req.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+    if (!/^[0-9a-f-]{36}$/i.test(id) || !Buffer.isBuffer(req.body) || !isValidImage(req.body, contentType)) {
+      res.status(400).json({ error: "The uploaded file is not a valid image under 10 MB" });
+      return;
+    }
+    try {
+      const key = `uploads/${id}`;
+      if (await getImageInfo(key)) {
+        res.status(409).json({ error: "That upload address has already been used" });
+        return;
+      }
+      await putImage(key, req.body, contentType, res.locals.storeSlug as string);
+      res.status(204).end();
+    } catch (error) {
+      sendImageError(req, res, error, "The image could not be saved");
+    }
+  },
+);
 
 router.post("/admin/uploads/publish", async (req, res): Promise<void> => {
   const store = await resolveStore(req, res);
@@ -1394,55 +1427,75 @@ router.post("/admin/uploads/publish", async (req, res): Promise<void> => {
   const adminId = await requireStoreAdmin(req, res, store);
   if (!adminId) return;
   const body = PublishAdminUploadBody.safeParse(req.body);
-  const objectPath = body.success ? body.data.objectPath : "";
-  if (!body.success || !/^\/objects\/uploads\/[a-zA-Z0-9-]+$/.test(objectPath)) {
+  const match = body.success ? /^\/objects\/(uploads\/[0-9a-f-]{36})$/i.exec(body.data.objectPath) : null;
+  if (!match) {
     res.status(400).json({ error: "Invalid uploaded image path" });
     return;
   }
+  const key = match[1]!;
   try {
-    if (!(await imageHasValidContent(objectPath))) {
-      res.status(400).json({ error: "The uploaded file is not a valid image under 10 MB" });
+    const info = await getImageInfo(key);
+    if (!info || info.storeSlug !== store.slug) {
+      res.status(400).json({ error: "The uploaded image could not be verified" });
       return;
     }
-    await objectStorage.trySetObjectEntityAclPolicy(objectPath, { owner: adminId, visibility: "public" });
-    const imageUrl = `/api/storage/objects/${objectPath.slice("/objects/".length)}`;
+    await publishImage(key, info);
     await db.insert(adminActivityTable).values({
       storeId: store.id,
       clerkUserId: adminId,
       action: "product_image_published",
       entityType: "product_image",
     });
-    res.json(PublishAdminUploadResponse.parse({ imageUrl }));
+    res.json(PublishAdminUploadResponse.parse({ imageUrl: `/api/storage/objects/${key}` }));
   } catch (error) {
-    req.log.error({ err: error }, "Could not publish uploaded product image");
-    res.status(400).json({ error: "The uploaded image could not be verified" });
+    sendImageError(req, res, error, "The uploaded image could not be verified");
   }
 });
 
-router.get("/storage/objects/*path", async (req, res): Promise<void> => {
-  const raw = req.params.path;
-  const wildcardPath = Array.isArray(raw) ? raw.join("/") : raw;
+router.get("/admin/uploads/images", async (req, res): Promise<void> => {
+  const store = await resolveStore(req, res);
+  if (!store) return;
+  if (!(await requireStoreAdmin(req, res, store))) return;
   try {
-    const objectFile = await objectStorage.getObjectEntityFile(`/objects/${wildcardPath}`);
-    const allowed = await objectStorage.canAccessObjectEntity({
-      objectFile,
-      requestedPermission: ObjectPermission.READ,
-    });
-    if (!allowed) {
+    res.setHeader("Cache-Control", "no-store").json({ images: await listImages(store.slug) });
+  } catch (error) {
+    sendImageError(req, res, error, "The image library could not be loaded");
+  }
+});
+
+router.get("/storage/objects/uploads/:id", async (req, res): Promise<void> => {
+  const id = String(req.params.id);
+  if (!/^[0-9a-f-]{36}$/i.test(id)) {
+    res.status(404).json({ error: "Image not found" });
+    return;
+  }
+  const key = `uploads/${id}`;
+  try {
+    const info = await getImageInfo(key);
+    if (!info) {
       res.status(404).json({ error: "Image not found" });
       return;
     }
-    const response = await objectStorage.downloadObject(objectFile, 86400);
-    res.status(response.status);
-    response.headers.forEach((value, key) => res.setHeader(key, value));
-    if (response.body) {
-      Readable.fromWeb(response.body as ReadableStream<Uint8Array>).pipe(res);
-    } else {
-      res.end();
+    if (!info.published) {
+      // Only an administrator of the owning store may preview an unpublished upload.
+      const store = await resolveStore(req, res);
+      if (!store) return;
+      if (store.slug !== info.storeSlug || !process.env.CLERK_SECRET_KEY || !getAuth(req).userId) {
+        res.status(404).json({ error: "Image not found" });
+        return;
+      }
+      if (!(await requireStoreAdmin(req, res, store))) return;
     }
+    res.setHeader("Content-Type", info.contentType);
+    res.setHeader("Content-Length", info.size);
+    res.setHeader("Cache-Control", info.published ? "public, max-age=86400" : "private, no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    if (info.etag) res.setHeader("ETag", info.etag);
+    const stream = await openImage(key);
+    stream.on("error", () => res.destroy());
+    stream.pipe(res);
   } catch (error) {
-    req.log.warn({ err: error }, "Product image could not be served");
-    res.status(404).json({ error: "Image not found" });
+    sendImageError(req, res, error, "Product image could not be served");
   }
 });
 
@@ -1473,35 +1526,12 @@ router.post("/admin/uploads/delete", async (req, res): Promise<void> => {
   }
 
   try {
-    if (process.env.NODE_ENV !== "production") {
-      const objectFile = await objectStorage.getObjectEntityFile(`/objects/${match[1]}`);
-      await objectFile.delete();
-    } else {
-      const host = req.get("x-forwarded-host")?.split(",")[0]?.trim();
-      const protocol = req.get("x-forwarded-proto")?.split(",")[0]?.trim();
-      if (!host || protocol !== "https") {
-        res.status(503).json({ error: "Cloudflare image storage is not available for this request" });
-        return;
-      }
-      const response = await fetch(
-        new URL("/api/admin/uploads/images", `${protocol}://${host}`),
-        {
-          method: "DELETE",
-          headers: {
-            cookie: req.get("cookie") ?? "",
-            "content-type": "application/json",
-            "x-store-slug": store.slug,
-          },
-          body: JSON.stringify({ imageUrl }),
-        },
-      );
-      if (!response.ok) {
-        req.log.error({ status: response.status }, "Cloudflare rejected product image deletion");
-        res.status(response.status >= 400 && response.status < 500 ? response.status : 502)
-          .json({ error: "Cloudflare could not delete the unused product image" });
-        return;
-      }
+    const info = await getImageInfo(match[1]!);
+    if (info && info.storeSlug !== store.slug) {
+      res.status(404).json({ error: "Image not found" });
+      return;
     }
+    if (info) await deleteImage(match[1]!);
 
     await db.insert(adminActivityTable).values({
       storeId: store.id,
@@ -1511,8 +1541,7 @@ router.post("/admin/uploads/delete", async (req, res): Promise<void> => {
     });
     res.status(204).end();
   } catch (error) {
-    req.log.error({ err: error }, "Could not delete unused product image");
-    res.status(502).json({ error: "The unused product image could not be deleted" });
+    sendImageError(req, res, error, "The unused product image could not be deleted");
   }
 });
 
@@ -1596,7 +1625,7 @@ router.post("/admin/settings/email/test", async (req, res): Promise<void> => {
     message: status === "sent"
       ? "Test email accepted by Send Liberty."
       : status === "not_configured"
-        ? "Set the Send Liberty API key in Replit Secrets and save a verified sender address first."
+        ? "Set SENDLIBERTY_API_KEY on the API service and save a verified sender address first."
         : "Send Liberty did not accept the test email. Check the provider account and sender address.",
   });
   if (status !== "sent") {
