@@ -1,7 +1,6 @@
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap');
-@layer theme, base, clerk, components, utilities;
+@layer theme, base, components, utilities;
 @import 'tailwindcss';
-@import '@clerk/themes/shadcn.css';
 @import 'tw-animate-css';
 @plugin "@tailwindcss/typography";
 
@@ -936,6 +935,7 @@ body, .store-shell { background: #fff; color: #111; font-size: 13px; }
 .admin-sidebar > a.active, .admin-sidebar > a:not(.brand-lockup):hover { color: #145b48; background: #eef4f1; }
 .admin-sidebar-bottom { border-color: #e7e7e7; }
 .admin-sidebar-bottom > span { color: #666; }
+.admin-sidebar-bottom a, .admin-sidebar-bottom .admin-sign-out { color: #4c4c4c; }
 .admin-topbar { background: #fff; border-color: #e8e8e8; color: #555; }
 .admin-content { background: #fff; }
 .admin-table-card { box-shadow: none; }
@@ -1118,5 +1118,16 @@ body, .store-shell { background: #fff; color: #111; font-size: 13px; }
   .visitor-auth-modal { padding: 16px; }
   .visitor-auth-heading h2 { font-size: 20px; }
   .visitor-auth-form { margin-inline: -7px; }
-  .visitor-auth-form .cl-rootBox { max-width: 100%; }
 }
+
+/* Accounts */
+.visitor-auth-form .auth-form { width: 100%; margin-bottom: 14px; }
+.auth-form { display: grid; gap: 13px; }
+.auth-form .notice { margin: 0; }
+.auth-card { width: min(100%, 440px); display: grid; gap: 18px; }
+.auth-card h2 { margin: 0; font-size: 23px; letter-spacing: -.04em; }
+.header-sign-out { padding: 0; border: 0; background: transparent; font-family: inherit; cursor: pointer; }
+.admin-sign-out { display: flex; align-items: center; gap: 8px; padding: 0 7px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 10px; cursor: pointer; }
+.admin-wall-link { margin-top: 14px; border: 0; background: transparent; cursor: pointer; }
+.header-actions button.header-sign-out { display: inline-flex; align-items: center; gap: 8px; color: inherit; font-size: 13px; font-weight: 600; }
+@media (max-width: 760px) { .header-actions button.header-sign-out { gap: 5px; font-size: 10px; } }

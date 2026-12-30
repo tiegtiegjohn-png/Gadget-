@@ -15,17 +15,13 @@ The browser only talks to `web`, so sign-in and admin cookies stay on one domain
 | Variable | Where to get it |
 | --- | --- |
 | `STORE_OWNER_EMAIL` | The email you sign in with to manage the store |
-| `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY` | Your own application at [dashboard.clerk.com](https://dashboard.clerk.com) |
+| `EMAIL_FROM_ADDRESS` | The sender address connected in SendLiberty |
 | `SENDLIBERTY_API_KEY` | SendLiberty dashboard (connect the sender Gmail account there too) |
 | `R2_ACCOUNT_ID` | Cloudflare dashboard, R2 overview |
 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | R2, Manage API tokens, create a token with Object Read & Write on the bucket |
 | `R2_BUCKET_NAME` | The name of your existing image bucket |
 
 The bucket can stay private; the API serves the images.
-
-Clerk notes:
-- Keys managed by Replit do not carry over. Use your own Clerk application.
-- Development keys (`pk_test_`) work on a `*.up.railway.app` address. A Clerk production instance needs a custom domain.
 
 ## 2. Create the services
 
@@ -67,8 +63,8 @@ DATABASE_URL=${{Postgres.DATABASE_URL}}
 SESSION_SECRET=${{secret(64)}}
 DEFAULT_STORE_SLUG=gadget-store
 STORE_OWNER_EMAIL=${{shared.STORE_OWNER_EMAIL}}
-CLERK_SECRET_KEY=${{shared.CLERK_SECRET_KEY}}
-CLERK_PUBLISHABLE_KEY=${{shared.CLERK_PUBLISHABLE_KEY}}
+APP_URL=https://${{web.RAILWAY_PUBLIC_DOMAIN}}
+EMAIL_FROM_ADDRESS=${{shared.EMAIL_FROM_ADDRESS}}
 SENDLIBERTY_API_KEY=${{shared.SENDLIBERTY_API_KEY}}
 R2_ACCOUNT_ID=${{shared.R2_ACCOUNT_ID}}
 R2_ACCESS_KEY_ID=${{shared.R2_ACCESS_KEY_ID}}
@@ -81,23 +77,31 @@ R2_BUCKET_NAME=${{shared.R2_BUCKET_NAME}}
 ```
 NODE_ENV=production
 API_ORIGIN=http://${{api.RAILWAY_PRIVATE_DOMAIN}}:${{api.PORT}}
-VITE_CLERK_PUBLISHABLE_KEY=${{shared.CLERK_PUBLISHABLE_KEY}}
 ```
-
-`VITE_CLERK_PUBLISHABLE_KEY` is read while building, so redeploy `web` after changing it.
 
 ## 3. Add the public address
 
 On `web` only, open **Settings, Networking** and generate a domain, or add your custom domain and create the DNS records Railway shows. `api` needs no domain.
 
+Then redeploy `api`, so that `APP_URL` picks up the address. Sign-up and password reset refuse to send email until it does. If you use a custom domain, set `APP_URL` to `https://your-domain`.
+
 ## 4. First sign-in
 
 1. Open the site and create an account with the `STORE_OWNER_EMAIL` address.
-2. Open `/admin`, then enter the code sent by email.
-3. In **Settings**, enter the WhatsApp number (with country code) and the sender details, then send a test email.
-4. Add categories and products.
+2. Click the link in the verification email, then log in. This account is an administrator.
+3. Open `/admin`, then enter the code sent by email.
+4. In **Settings**, enter the WhatsApp number (with country code) and the sender details, then send a test email.
+5. Add categories and products.
 
-The admin code is sent through SendLiberty, so email has to work before you can enter the dashboard.
+Verification links and admin codes are sent through SendLiberty, so email has to work before anyone can sign in.
+
+## Accounts
+
+Accounts live in PostgreSQL. Passwords are stored as scrypt hashes, and sessions are HttpOnly cookies that last 30 days.
+
+- Everyone who signs up is a customer. The store owner and active `store_members` rows (matched by email) are administrators.
+- Administrators also enter an emailed code before the dashboard opens.
+- Accounts from the previous sign-in provider are not transferred. Those people sign up again with the same email; orders, reviews and support tickets are unaffected.
 
 ## Automatic deployments
 

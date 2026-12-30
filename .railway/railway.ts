@@ -26,8 +26,9 @@ export default defineRailway((ctx) => {
       SESSION_SECRET: { generator: "${{secret(64)}}", isSealed: true },
       DEFAULT_STORE_SLUG: "gadget-store",
       STORE_OWNER_EMAIL: ctx.shared.STORE_OWNER_EMAIL,
-      CLERK_SECRET_KEY: ctx.shared.CLERK_SECRET_KEY,
-      CLERK_PUBLISHABLE_KEY: ctx.shared.CLERK_PUBLISHABLE_KEY,
+      // Public address of the site, used for links in account emails.
+      APP_URL: "https://${{web.RAILWAY_PUBLIC_DOMAIN}}",
+      EMAIL_FROM_ADDRESS: ctx.shared.EMAIL_FROM_ADDRESS,
       SENDLIBERTY_API_KEY: ctx.shared.SENDLIBERTY_API_KEY,
       R2_ACCOUNT_ID: ctx.shared.R2_ACCOUNT_ID,
       R2_ACCESS_KEY_ID: ctx.shared.R2_ACCESS_KEY_ID,
@@ -49,8 +50,6 @@ export default defineRailway((ctx) => {
     env: {
       NODE_ENV: "production",
       API_ORIGIN: "http://${{api.RAILWAY_PRIVATE_DOMAIN}}:${{api.PORT}}",
-      // Read at build time by Vite.
-      VITE_CLERK_PUBLISHABLE_KEY: ctx.shared.CLERK_PUBLISHABLE_KEY,
     },
   });
 

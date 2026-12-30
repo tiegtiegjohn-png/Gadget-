@@ -23,7 +23,7 @@ app.get("/healthz", (_req, res) => {
 app.use(createProxyMiddleware({
   target: apiOrigin,
   pathFilter: (pathname) => pathname === "/api" || pathname.startsWith("/api/"),
-  // Keep the public Host so the API (and the Clerk proxy) see the real domain.
+  // Keep the public Host so the API sees the real domain.
   changeOrigin: false,
   on: {
     error: (error, _req, res) => {

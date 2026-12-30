@@ -1,7 +1,6 @@
 import { randomBytes, randomInt, randomUUID, createHash, createHmac, timingSafeEqual } from "node:crypto";
 import express, { Router, type IRouter, type Request, type Response } from "express";
 import { and, asc, count, desc, eq, gte, ilike, inArray, isNull, lt, max, or, sql, sum } from "drizzle-orm";
-import { clerkClient, getAuth } from "@clerk/express";
 import {
   AddCartItemBody as AddCartItemBodySchema,
   GetAdminSupportTicketParams,
@@ -86,6 +85,7 @@ import {
   productsTable,
   storeMembersTable,
   storesTable,
+  usersTable,
   supportMessagesTable,
   supportTicketsTable,
   productReviewsTable,
@@ -104,6 +104,8 @@ import {
   publishImage,
   putImage,
 } from "../lib/imageStorage.js";
+import { getSessionUser } from "../lib/auth.js";
+import { isRealEmail, resolveStore, senderAddress, type Store } from "../lib/storeContext.js";
 
 const router: IRouter = Router();
 const ACCESS_TOKEN_BYTES = 32;
@@ -114,7 +116,6 @@ const ADMIN_CODE_TTL_MS = 10 * 60 * 1000;
 const ADMIN_CODE_RESEND_MS = 60 * 1000;
 const ADMIN_CODE_MAX_ATTEMPTS = 5;
 
-type Store = typeof storesTable.$inferSelect;
 type Product = typeof productsTable.$inferSelect;
 
 function hashToken(token: string): string {
@@ -152,65 +153,36 @@ function roleCanAccessPath(role: string, path: string): boolean {
   return false;
 }
 
-function getStoreSlug(req: Request): string {
-  // Image PUT and <img> requests cannot send headers, so they use the query string.
-  const fromQuery = typeof req.query.storeSlug === "string" ? req.query.storeSlug : undefined;
-  const supplied = (req.get("x-store-slug") ?? fromQuery)?.trim().toLowerCase();
-  const slug = supplied || process.env.DEFAULT_STORE_SLUG || "gadget-store";
-  return /^[a-z0-9][a-z0-9-]{1,62}$/.test(slug) ? slug : "";
-}
-
-async function resolveStore(req: Request, res: Response): Promise<Store | null> {
-  const slug = getStoreSlug(req);
-  if (!slug) {
-    res.status(400).json({ error: "Invalid store identifier" });
-    return null;
-  }
-  const [store] = await db.select().from(storesTable).where(eq(storesTable.slug, slug)).limit(1);
-  if (!store) {
-    res.status(404).json({ error: "Store not found" });
-    return null;
-  }
-  return store;
-}
-
 async function requireStoreAdminIdentity(
   req: Request,
   res: Response,
   store: Store,
 ): Promise<{ userId: string; email: string; role: string } | null> {
-  if (!process.env.CLERK_SECRET_KEY) {
-    res.status(503).json({ error: "Sign-in is not configured: CLERK_SECRET_KEY is missing" });
-    return null;
-  }
-  const userId = getAuth(req).userId;
-  if (!userId) {
+  const user = await getSessionUser(req);
+  if (!user) {
     res.status(401).json({ error: "Sign in to continue" });
     return null;
   }
-
-  const user = await clerkClient.users.getUser(userId);
-  const primaryAddress = user.emailAddresses.find(
-    (entry) => entry.id === user.primaryEmailAddressId,
-  );
-  const primaryEmail = primaryAddress?.emailAddress.trim().toLowerCase();
-  const verified = primaryAddress?.verification?.status === "verified";
-  if (!primaryEmail || !verified) {
-    res.status(403).json({ error: "A verified account email is required for store access" });
+  if (user.role !== "admin") {
+    res.status(403).json({ error: "This account does not have store administrator access" });
     return null;
   }
+  const userId = String(user.id);
+  const primaryEmail = user.email;
 
+  // Staff are matched by their verified email.
   const [member] = await db
     .select()
     .from(storeMembersTable)
     .where(and(
       eq(storeMembersTable.storeId, store.id),
-      eq(storeMembersTable.clerkUserId, userId),
+      sql`lower(trim(${storeMembersTable.email})) = ${primaryEmail}`,
       eq(storeMembersTable.active, true),
     ))
+    .orderBy(desc(storeMembersTable.id))
     .limit(1);
   if (member && ADMIN_ROLES.has(member.role)) {
-    if (member.email.trim().toLowerCase() !== primaryEmail || !roleCanAccessPath(member.role, req.path)) {
+    if (!roleCanAccessPath(member.role, req.path)) {
       res.status(403).json({ error: "This account does not have permission for this store area" });
       return null;
     }
@@ -244,7 +216,7 @@ async function requireStoreAdmin(
   const tokenHash = hashToken(rawToken);
   const [session] = await db.select().from(adminVerificationSessionsTable).where(and(
     eq(adminVerificationSessionsTable.storeId, store.id),
-    eq(adminVerificationSessionsTable.clerkUserId, identity.userId),
+    eq(adminVerificationSessionsTable.userId, identity.userId),
     eq(adminVerificationSessionsTable.tokenHash, tokenHash),
   )).limit(1);
   if (!session || session.expiresAt.getTime() <= Date.now()) {
@@ -299,11 +271,6 @@ function isSafeImageUrl(value: string): boolean {
   } catch {
     return false;
   }
-}
-
-function isRealEmail(value: string | null | undefined): value is string {
-  const email = value?.trim().toLowerCase();
-  return Boolean(email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && !/@example\.(com|org|net)$/.test(email));
 }
 
 function safeReplyTo(value: string | null | undefined): string | undefined {
@@ -1183,7 +1150,7 @@ router.get("/admin/access", async (req, res): Promise<void> => {
   const [session] = typeof rawToken === "string"
     ? await db.select().from(adminVerificationSessionsTable).where(and(
       eq(adminVerificationSessionsTable.storeId, store.id),
-      eq(adminVerificationSessionsTable.clerkUserId, identity.userId),
+      eq(adminVerificationSessionsTable.userId, identity.userId),
       eq(adminVerificationSessionsTable.tokenHash, hashToken(rawToken)),
     )).limit(1)
     : [];
@@ -1204,14 +1171,14 @@ router.post("/admin/access/request-code", async (req, res): Promise<void> => {
   const identity = await requireStoreAdminIdentity(req, res, store);
   if (!identity) return;
   const secret = process.env.SESSION_SECRET;
-  const fromEmail = store.emailFromEmail || store.ownerEmail;
-  if (!secret || !isSendLibertyConfigured() || !isRealEmail(fromEmail)) {
+  const fromEmail = senderAddress(store);
+  if (!secret || !isSendLibertyConfigured() || !fromEmail) {
     res.status(503).json({ error: "Admin email verification is not configured for this store" });
     return;
   }
   const [previous] = await db.select().from(adminVerificationChallengesTable).where(and(
     eq(adminVerificationChallengesTable.storeId, store.id),
-    eq(adminVerificationChallengesTable.clerkUserId, identity.userId),
+    eq(adminVerificationChallengesTable.userId, identity.userId),
   )).limit(1);
   const now = new Date();
   if (previous && now.getTime() - previous.createdAt.getTime() < ADMIN_CODE_RESEND_MS) {
@@ -1238,18 +1205,18 @@ router.post("/admin/access/request-code", async (req, res): Promise<void> => {
   const codeHash = hashAdminCode(store.id, identity.userId, code);
   await db.insert(adminVerificationChallengesTable).values({
     storeId: store.id,
-    clerkUserId: identity.userId,
+    userId: identity.userId,
     codeHash,
     attempts: 0,
     expiresAt,
     createdAt: now,
   }).onConflictDoUpdate({
-    target: [adminVerificationChallengesTable.storeId, adminVerificationChallengesTable.clerkUserId],
+    target: [adminVerificationChallengesTable.storeId, adminVerificationChallengesTable.userId],
     set: { codeHash, attempts: 0, expiresAt, createdAt: now },
   });
   await db.insert(adminActivityTable).values({
     storeId: store.id,
-    clerkUserId: identity.userId,
+    userId: identity.userId,
     action: "admin_verification_code_sent",
     entityType: "admin_session",
   });
@@ -1272,7 +1239,7 @@ router.post("/admin/access/verify-code", async (req, res): Promise<void> => {
   }
   const [challenge] = await db.select().from(adminVerificationChallengesTable).where(and(
     eq(adminVerificationChallengesTable.storeId, store.id),
-    eq(adminVerificationChallengesTable.clerkUserId, identity.userId),
+    eq(adminVerificationChallengesTable.userId, identity.userId),
   )).limit(1);
   if (!challenge || challenge.expiresAt.getTime() <= Date.now()) {
     if (challenge) await db.delete(adminVerificationChallengesTable).where(eq(adminVerificationChallengesTable.id, challenge.id));
@@ -1302,13 +1269,13 @@ router.post("/admin/access/verify-code", async (req, res): Promise<void> => {
   await db.delete(adminVerificationChallengesTable).where(eq(adminVerificationChallengesTable.id, challenge.id));
   await db.delete(adminVerificationSessionsTable).where(and(
     eq(adminVerificationSessionsTable.storeId, store.id),
-    eq(adminVerificationSessionsTable.clerkUserId, identity.userId),
+    eq(adminVerificationSessionsTable.userId, identity.userId),
   ));
   const sessionToken = randomBytes(32).toString("hex");
   const expiresAt = new Date(Date.now() + ADMIN_SESSION_TTL_MS);
   await db.insert(adminVerificationSessionsTable).values({
     storeId: store.id,
-    clerkUserId: identity.userId,
+    userId: identity.userId,
     tokenHash: hashToken(sessionToken),
     expiresAt,
   });
@@ -1322,7 +1289,7 @@ router.post("/admin/access/verify-code", async (req, res): Promise<void> => {
   });
   await db.insert(adminActivityTable).values({
     storeId: store.id,
-    clerkUserId: identity.userId,
+    userId: identity.userId,
     action: "admin_login_verified",
     entityType: "admin_session",
   });
@@ -1342,13 +1309,13 @@ router.delete("/admin/access", async (req, res): Promise<void> => {
   if (typeof rawToken === "string") {
     await db.delete(adminVerificationSessionsTable).where(and(
       eq(adminVerificationSessionsTable.storeId, store.id),
-      eq(adminVerificationSessionsTable.clerkUserId, identity.userId),
+      eq(adminVerificationSessionsTable.userId, identity.userId),
       eq(adminVerificationSessionsTable.tokenHash, hashToken(rawToken)),
     ));
   }
   await db.delete(adminVerificationChallengesTable).where(and(
     eq(adminVerificationChallengesTable.storeId, store.id),
-    eq(adminVerificationChallengesTable.clerkUserId, identity.userId),
+    eq(adminVerificationChallengesTable.userId, identity.userId),
   ));
   res.clearCookie(ADMIN_SESSION_COOKIE, {
     httpOnly: true,
@@ -1359,7 +1326,7 @@ router.delete("/admin/access", async (req, res): Promise<void> => {
   });
   await db.insert(adminActivityTable).values({
     storeId: store.id,
-    clerkUserId: identity.userId,
+    userId: identity.userId,
     action: "admin_logout",
     entityType: "admin_session",
   });
@@ -1442,7 +1409,7 @@ router.post("/admin/uploads/publish", async (req, res): Promise<void> => {
     await publishImage(key, info);
     await db.insert(adminActivityTable).values({
       storeId: store.id,
-      clerkUserId: adminId,
+      userId: adminId,
       action: "product_image_published",
       entityType: "product_image",
     });
@@ -1480,7 +1447,7 @@ router.get("/storage/objects/uploads/:id", async (req, res): Promise<void> => {
       // Only an administrator of the owning store may preview an unpublished upload.
       const store = await resolveStore(req, res);
       if (!store) return;
-      if (store.slug !== info.storeSlug || !process.env.CLERK_SECRET_KEY || !getAuth(req).userId) {
+      if (store.slug !== info.storeSlug || !(await getSessionUser(req))) {
         res.status(404).json({ error: "Image not found" });
         return;
       }
@@ -1535,7 +1502,7 @@ router.post("/admin/uploads/delete", async (req, res): Promise<void> => {
 
     await db.insert(adminActivityTable).values({
       storeId: store.id,
-      clerkUserId: adminId,
+      userId: adminId,
       action: "product_image_deleted",
       entityType: "product_image",
     });
@@ -1590,7 +1557,7 @@ router.patch("/admin/settings", async (req, res): Promise<void> => {
   }
   await db.insert(adminActivityTable).values({
     storeId: store.id,
-    clerkUserId: adminId,
+    userId: adminId,
     action: "update_store_settings",
     entityType: "store_settings",
     entityId: store.id,
@@ -1603,17 +1570,15 @@ router.post("/admin/settings/email/test", async (req, res): Promise<void> => {
   if (!store) return;
   const adminId = await requireStoreAdmin(req, res, store);
   if (!adminId) return;
-  const user = await clerkClient.users.getUser(adminId);
-  const recipient = user.emailAddresses.find(
-    (entry) => entry.id === user.primaryEmailAddressId,
-  )?.emailAddress;
+  const [user] = await db.select().from(usersTable).where(eq(usersTable.id, Number(adminId))).limit(1);
+  const recipient = user?.email;
   if (!recipient) {
     res.status(400).json({ error: "Your account needs a verified email address to receive a test message" });
     return;
   }
   const status = await sendLibertyEmail({
     fromName: store.emailFromName,
-    fromEmail: store.emailFromEmail,
+    fromEmail: senderAddress(store),
     to: recipient,
     replyTo: safeReplyTo(store.supportEmail),
     subject: `${store.name} email delivery test`,
@@ -1671,7 +1636,7 @@ router.post("/admin/categories", async (req, res): Promise<void> => {
     return;
   }
   await db.insert(adminActivityTable).values({
-    storeId: store.id, clerkUserId: adminId, action: "category_created",
+    storeId: store.id, userId: adminId, action: "category_created",
     entityType: "category", entityId: category.id,
   });
   res.status(201).json(CreateAdminCategoryResponse.parse({
@@ -1706,7 +1671,7 @@ router.patch("/admin/categories/:categoryId", async (req, res): Promise<void> =>
     return;
   }
   await db.insert(adminActivityTable).values({
-    storeId: store.id, clerkUserId: adminId, action: "category_updated",
+    storeId: store.id, userId: adminId, action: "category_updated",
     entityType: "category", entityId: category.id,
   });
   res.json(UpdateAdminCategoryResponse.parse({
@@ -1735,7 +1700,7 @@ router.delete("/admin/categories/:categoryId", async (req, res): Promise<void> =
     return;
   }
   await db.insert(adminActivityTable).values({
-    storeId: store.id, clerkUserId: adminId, action: "category_deleted",
+    storeId: store.id, userId: adminId, action: "category_deleted",
     entityType: "category", entityId: category.id,
   });
   res.sendStatus(204);
@@ -1794,7 +1759,7 @@ router.patch("/admin/reviews/:reviewId", async (req, res): Promise<void> => {
   const [product] = await db.select({ name: productsTable.name }).from(productsTable)
     .where(and(eq(productsTable.storeId, store.id), eq(productsTable.id, review.productId))).limit(1);
   await db.insert(adminActivityTable).values({
-    storeId: store.id, clerkUserId: adminId, action: `review_${review.status}`,
+    storeId: store.id, userId: adminId, action: `review_${review.status}`,
     entityType: "product_review", entityId: review.id,
   });
   res.json(UpdateAdminReviewResponse.parse({
@@ -1919,7 +1884,7 @@ router.patch("/admin/support/:ticketId", async (req, res): Promise<void> => {
   const unreadCount = messages.filter((message) => message.sender === "customer" && !message.readByAdminAt).length;
   await db.insert(adminActivityTable).values({
     storeId: store.id,
-    clerkUserId: adminId,
+    userId: adminId,
     action: `support_status:${ticket.status}`,
     entityType: "support_ticket",
     entityId: ticket.id,
@@ -1983,7 +1948,7 @@ router.post("/admin/support/:ticketId/messages", async (req, res): Promise<void>
     .where(eq(supportTicketsTable.id, ticket.id));
   await db.insert(adminActivityTable).values({
     storeId: store.id,
-    clerkUserId: adminId,
+    userId: adminId,
     action: "support_reply",
     entityType: "support_ticket",
     entityId: ticket.id,
@@ -2128,7 +2093,7 @@ router.patch("/admin/orders/:orderId", async (req, res): Promise<void> => {
   }
   await db.insert(adminActivityTable).values({
     storeId: store.id,
-    clerkUserId: adminId,
+    userId: adminId,
     action: `order_status:${body.data.status}`,
     entityType: "order",
     entityId: order.id,
@@ -2206,7 +2171,7 @@ router.post("/admin/products", async (req, res): Promise<void> => {
     return;
   }
   await db.insert(adminActivityTable).values({
-    storeId: store.id, clerkUserId: adminId, action: "product_created",
+    storeId: store.id, userId: adminId, action: "product_created",
     entityType: "product", entityId: product.id,
   });
   res.status(201).json(productResponse(product, category));
@@ -2259,7 +2224,7 @@ router.patch("/admin/products/:productId", async (req, res): Promise<void> => {
     )).limit(1)
     : [];
   await db.insert(adminActivityTable).values({
-    storeId: store.id, clerkUserId: adminId, action: "product_updated",
+    storeId: store.id, userId: adminId, action: "product_updated",
     entityType: "product", entityId: product.id,
   });
   res.json(productResponse(product, category ?? null));
@@ -2285,7 +2250,7 @@ router.delete("/admin/products/:productId", async (req, res): Promise<void> => {
   }
   await db.insert(adminActivityTable).values({
     storeId: store.id,
-    clerkUserId: adminId,
+    userId: adminId,
     action: "product_deleted",
     entityType: "product",
     entityId: product.id,
