@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tieg-gadget-store",
+  "main": "cloudflare/worker.ts",
+  "compatibility_date": "2026-10-08",
+  "assets": {
+    "directory": "./artifacts/gadget-store/dist/public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "vars": {
+    "DEFAULT_STORE_SLUG": "gadget-store"
+  },
+  "r2_buckets": [
+    {
+      "binding": "PRODUCT_IMAGES",
+      "bucket_name": "tieg-gadget-product-images"
+    }
+  ]
+}
